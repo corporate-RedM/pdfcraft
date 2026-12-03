@@ -238,6 +238,18 @@ pub enum Request {
     SaveAs,
     /// `app.execMenuItem("ShowHide…")`: show the side panel, or hide it when it is showing.
     ShowPanel(Panel),
+    /// A LiveCycle attachment widget's "Add File" button ran `myUtil.addFile`: the host picks a
+    /// file, enforces these limits, embeds it as a document-level attachment and lists it in the
+    /// form's table at `table_som`. `unit_code` is the size unit the limits are in ("MB", "KB", …).
+    /// A limit of `0` means no limit.
+    AddFileToTable {
+        table_som: String,
+        unit_code: String,
+        max_single: f64,
+        max_total: f64,
+        max_count: f64,
+        allowed_exts: Vec<String>,
+    },
 }
 
 /// A side panel a script can show or hide (`app.execMenuItem("ShowHideFileAttachment")`, …).

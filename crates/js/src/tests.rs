@@ -610,6 +610,30 @@ mod xfa_model {
         assert_eq!(o.effects, vec![XfaEffect::SetValue { som: "form1[0].page1[0].total[0]".into(), value: "5".into() }]);
     }
 
+    /// A LiveCycle attachment widget's `myUtil.addFile` asks the host to add a file, carrying the
+    /// table's SOM and the form's own size/type limits — the prefix and instance manager are dropped,
+    /// the unit becomes its short code, a blank "max number" is no limit, and extensions are lowercased.
+    #[test]
+    fn my_util_add_file_asks_the_host_to_add_a_file_with_the_forms_limits() {
+        let o = go(
+            "myUtil.addFile(\"Subform1_\", \"form1.page1.table.row\", null, myUtil.FILEUNIT.MEGABYTE, 15, 30, \"\", [\"pdf\", \"DOCX\"])",
+            "form1[0].page1[0].go[0]",
+            "click",
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(
+            o.effects,
+            vec![XfaEffect::AddFileToTable {
+                table_som: "form1.page1.table.row".into(),
+                unit_code: "MB".into(),
+                max_single: 15.0,
+                max_total: 30.0,
+                max_count: 0.0,
+                allowed_exts: vec!["pdf".into(), "docx".into()],
+            }]
+        );
+    }
+
     /// A long value written again and again stops at the run's byte budget, and the write that
     /// does not fit is left out of the field the script reads as well as of the effect.
     #[test]
@@ -712,6 +736,73 @@ mod xfa_model {
         );
         assert_eq!(o.error, None, "{o:?}");
         assert_eq!(o.result.as_deref(), Some("page1/subform/4/5/6/2/form1[0].page1[0].table[0].row[0].amount[0]"));
+    }
+
+    /// The LiveCycle attachment widget's summary helpers read the table's own rows: a row counts
+    /// once its hidden `ctrl.fileID` is set, and its `fileSize` adds to the total. Regression for
+    /// the "0 attachments / 0 size" bug where these returned a constant 0, so the form's
+    /// "Number of attachments", "Total Size" and "Total space left over" calculate scripts stuck
+    /// at 0 / 0 / max no matter how many files were attached.
+    #[test]
+    fn myutil_size_and_count_read_the_attachment_table() {
+        let row = |i: usize, fid: &str, sz: &str| {
+            let at = |leaf: &str| format!("form1[0].page1[0].att[0].BodyRow[{i}].{leaf}");
+            XfaNode {
+                name: "BodyRow".into(),
+                som: format!("form1[0].page1[0].att[0].BodyRow[{i}]"),
+                kind: Some(XfaKind::Subform),
+                repeatable: true,
+                occur_min: 1,
+                occur_max: None,
+                index: i,
+                children: vec![
+                    XfaNode {
+                        name: "ctrl".into(),
+                        som: at("ctrl[0]"),
+                        kind: Some(XfaKind::Subform),
+                        children: vec![field("fileID", &at("ctrl[0].fileID[0]"), fid, false)],
+                        ..Default::default()
+                    },
+                    field("fileSize", &at("fileSize[0]"), sz, true),
+                ],
+                ..Default::default()
+            }
+        };
+        // Two filled rows (3 MB and 2 MB) and one still-empty row (no fileID): the empty one must
+        // not be counted or summed.
+        let form = XfaNode {
+            name: "form1".into(),
+            som: "form1[0]".into(),
+            kind: Some(XfaKind::Subform),
+            children: vec![XfaNode {
+                name: "page1".into(),
+                som: "form1[0].page1[0]".into(),
+                kind: Some(XfaKind::Subform),
+                children: vec![
+                    XfaNode {
+                        name: "att".into(),
+                        som: "form1[0].page1[0].att[0]".into(),
+                        kind: Some(XfaKind::Subform),
+                        children: vec![row(0, "k0", "3"), row(1, "k1", "2"), row(2, "", "")],
+                        ..Default::default()
+                    },
+                    field("total", "form1[0].page1[0].total[0]", "", true),
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let doc = XfaDoc { file_name: "f.pdf".into(), page: 1, page_count: 1 };
+        let run = |script: &str| {
+            let ev = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
+            run_xfa(script, &ev, &doc, &form, Limits::default())
+        };
+        let count = run("myUtil.getNumberAttachments('form1.page1.att.BodyRow', null)");
+        assert_eq!(count.error, None, "{count:?}");
+        assert_eq!(count.result.as_deref(), Some("2"), "counts only rows with a fileID");
+        let total = run("myUtil.getTotalSize('form1.page1.att.BodyRow', null)");
+        assert_eq!(total.error, None, "{total:?}");
+        assert_eq!(total.result.as_deref(), Some("5"), "sums the filled rows' fileSize");
     }
 
     #[test]

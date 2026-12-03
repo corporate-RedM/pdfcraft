@@ -55,6 +55,7 @@ fn click_only(e: &XfaEffect) -> Option<&'static str> {
         XfaEffect::LaunchUrl(_) => Some("open a link"),
         XfaEffect::ShowPanel(_) => Some("show a side panel"),
         XfaEffect::SetFocus(_) => Some("move the focus"),
+        XfaEffect::AddFileToTable { .. } => Some("add a file"),
         _ => None,
     }
 }
@@ -644,6 +645,16 @@ impl<'a, 'b> Runner<'a, 'b> {
                     }
                 }
                 XfaEffect::Beep => self.run.out.requests.push(Request::Beep),
+                XfaEffect::AddFileToTable { table_som, unit_code, max_single, max_total, max_count, allowed_exts } => {
+                    self.run.out.requests.push(Request::AddFileToTable {
+                        table_som: table_som.clone(),
+                        unit_code: unit_code.clone(),
+                        max_single: *max_single,
+                        max_total: *max_total,
+                        max_count: *max_count,
+                        allowed_exts: allowed_exts.clone(),
+                    });
+                }
                 XfaEffect::Recalculate => {}
                 XfaEffect::Relayout => relayout = true,
             }
@@ -901,6 +912,79 @@ pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
         r.run(&ev, "")?;
     }
     // The calculations that follow get a budget of their own.
+    r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
+    r.calculates()?;
+    r.finish().map(|_| ())
+}
+
+/// Escape a string as a double-quoted JavaScript string literal.
+fn js_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A byte count in a LiveCycle attachment table's size unit ("MB" by default).
+pub(crate) fn size_in_unit(bytes: usize, unit_code: &str) -> f64 {
+    let b = bytes as f64;
+    match unit_code {
+        "GB" => b / 1_073_741_824.0,
+        "KB" => b / 1024.0,
+        "B" => b,
+        _ => b / 1_048_576.0,
+    }
+}
+
+/// Add a file to a LiveCycle attachment table (the effect of `myUtil.addFile`): reuse an empty row
+/// or append one, then fill its file name, hidden file id (the attachment's data-object name) and
+/// size. Runs a small script as the table's own click context, so SOM resolution, `addInstance`
+/// and `rawValue` go through the same paths the form's own scripts use. `size_unit` is the size in
+/// the table's unit (what `myUtil.FILEUNIT` names, e.g. MB).
+pub(crate) fn add_attachment_to_table(
+    doc: &mut pdfcraft_cos::Document,
+    tpl: &Template,
+    table_som: &str,
+    file_name: &str,
+    file_id: &str,
+    size_unit: f64,
+    run: &mut XfaRun,
+) -> Result<(), String> {
+    let (parent, row) = table_som.rsplit_once('.').ok_or_else(|| format!("unexpected attachment table path: {table_som}"))?;
+    // The form's node SOMs are indexed (`form1[0].page1[0]…`); build the table subform's indexed
+    // path so `this` maps to it and the relative instance-manager syntax (`_BodyRow`) resolves, the
+    // way the form's own add-row scripts (`_party.addInstance(1)`) do.
+    let indexed_parent: String = parent.split('.').map(|seg| format!("{seg}[0]")).collect::<Vec<_>>().join(".");
+    let mgr = format!("_{row}");
+    let fname = js_str(file_name);
+    let fid = js_str(file_id);
+    let size = format!("{:.2}", if size_unit.is_finite() { size_unit } else { 0.0 });
+    // Reuse the first empty row (its hidden fileID is blank), or add one; then fill the cells.
+    let script = format!(
+        "var found=false; var newRow=null; var mgr={mgr}; var cnt=(mgr!=null)?mgr.count:0; \
+         for (var i=0;i<cnt&&!found;i++){{ var r=xfa.resolveNode(\"{row}[\"+i+\"]\"); \
+         if(r!=null&&(r.ctrl.fileID.rawValue==null||r.ctrl.fileID.rawValue==\"\")){{newRow=r;found=true;}} }} \
+         if(!found&&mgr!=null){{ mgr.addInstance(1); newRow=xfa.resolveNode(\"{row}[\"+(mgr.count-1)+\"]\"); }} \
+         if(newRow!=null){{ newRow.fileName.rawValue={fname}; newRow.ctrl.fileID.rawValue={fid}; newRow.fileSize.rawValue={size}; }}"
+    );
+    let ev = ScriptEvent { som: indexed_parent, activity: "click".to_string(), script, formcalc: false, message: None };
+    let mut r = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
+    r.run(&ev, "")?;
+    // Then the form's calculations, exactly as a real button click does (`on_event`), with a budget
+    // of their own. Without this the table's size totals and attachment count never recompute, so the
+    // form still reports zero attachments after a file is added and its own logic refuses the next
+    // one. The row-fill script above ran in the table's click context, so the calculations see it.
     r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
     r.calculates()?;
     r.finish().map(|_| ())

@@ -14,6 +14,16 @@ fn request_json(r: &pdfcraft_engine::js::Request) -> Value {
         R::Beep => json!({ "beep": true }),
         R::SaveAs => json!({ "save_as": true }),
         R::ShowPanel(p) => json!({ "panel": p.id() }),
+        R::AddFileToTable { table_som, unit_code, max_single, max_total, max_count, allowed_exts } => json!({
+            "add_file_to_table": {
+                "table": table_som,
+                "unit": unit_code,
+                "max_single": max_single,
+                "max_total": max_total,
+                "max_count": max_count,
+                "allowed_exts": allowed_exts,
+            }
+        }),
     }
 }
 

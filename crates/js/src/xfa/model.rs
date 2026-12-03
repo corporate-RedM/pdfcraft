@@ -110,6 +110,18 @@ pub enum XfaEffect {
     Recalculate,
     /// `xfa.form.remerge()`, `xfa.layout.relayout()`.
     Relayout,
+    /// A LiveCycle attachment widget's "Add File" button ran `myUtil.addFile(...)`: ask the host to
+    /// pick a file, enforce the form's configured limits, embed it, and list it in the table at
+    /// `table_som`. `unit_code` is the size unit the limits are in ("MB", "KB", …); a limit of `0`
+    /// means no limit.
+    AddFileToTable {
+        table_som: String,
+        unit_code: String,
+        max_single: f64,
+        max_total: f64,
+        max_count: f64,
+        allowed_exts: Vec<String>,
+    },
 }
 
 /// What running a script did.
@@ -213,6 +225,9 @@ pub(super) fn payload(e: &XfaEffect) -> usize {
         XfaEffect::MessageBox(m) => m.bytes(),
         XfaEffect::LaunchUrl(s) | XfaEffect::SetFocus(s) => s.len(),
         XfaEffect::ResetData(names) => names.iter().fold(0usize, |n, s| n.saturating_add(s.len()).saturating_add(std::mem::size_of::<String>())),
+        XfaEffect::AddFileToTable { table_som, unit_code, allowed_exts, .. } => allowed_exts
+            .iter()
+            .fold(table_som.len().saturating_add(unit_code.len()), |n, s| n.saturating_add(s.len()).saturating_add(std::mem::size_of::<String>())),
         XfaEffect::Print | XfaEffect::SaveAs | XfaEffect::Beep | XfaEffect::Recalculate | XfaEffect::Relayout | XfaEffect::ShowPanel(_) => 0,
     }
 }

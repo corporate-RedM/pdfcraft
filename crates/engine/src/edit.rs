@@ -380,6 +380,16 @@ pub enum Edit {
         som: String,
         activity: String,
     },
+    /// A LiveCycle attachment widget's "Add File" button added a file: embed `bytes` as a
+    /// document-level attachment named `filename` (`/Names /EmbeddedFiles`) and list it in the
+    /// form's table at `table_som`, the way the widget's `importDataObject` would. `unit_code` is
+    /// the size unit the table shows ("MB", …).
+    XfaImportFile {
+        table_som: String,
+        filename: String,
+        bytes: Vec<u8>,
+        unit_code: String,
+    },
     /// Scan & OCR ▸ Recognize text: put recognised words on `page` as invisible text over the
     /// image (from [`ocr::OcrJob::run`](crate::ocr::OcrJob::run)).
     AddOcrText {

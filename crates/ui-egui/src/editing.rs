@@ -671,7 +671,27 @@ impl PdfCraftApp {
             (Edit::SetFieldValue { name, .. }, Some(draft)) => *name == draft.name,
             _ => false,
         };
+        // A check box or radio button toggled by a GUI click should also run the field's XFA click
+        // script, the way Acrobat runs a field's click action: that is where dynamic forms reveal
+        // or hide sections (e.g. "Attach documents electronically" shows the Add File button). Only
+        // Check/Radio edits qualify — a value set by typing does not run a click.
+        let clicked_field = match &edit {
+            Edit::SetFieldValue { name, value }
+                if matches!(value, pdfcraft_engine::FieldValue::Check(_) | pdfcraft_engine::FieldValue::Radio(_)) =>
+            {
+                Some(name.clone())
+            }
+            _ => None,
+        };
         if self.apply_edit(edit) {
+            // Run the toggled field's XFA click script (presence/visibility changes), reusing the
+            // push-button script path (it dispatches the field's click event and refreshes the view).
+            if let Some(name) = clicked_field
+                && let Some(id) = self.views.get(i).map(|v| v.id)
+                && self.session.get(id).is_some_and(|d| d.xfa.is_some())
+            {
+                self.run_button_script(id, &name, "");
+            }
             // Tab can wrap to the same field (including another widget of that field).
             // Its new editor was opened before this edit ran, so it still holds the old
             // value. Refresh from the accepted form before Save can commit that stale draft.

@@ -146,9 +146,14 @@ impl Layouter<'_> {
                             if let Node::Subform(r) = k
                                 && r.layout == Layout::Row
                             {
-                                let h = self.row_height(r, &cols, inner.w, &ctx, depth + 1);
-                                self.draw_row(r, &cols, Rect::new(inner.x, y, inner.w, h), &ctx, depth + 1, csib)?;
-                                y += h;
+                                // Rows the data adds (another viewer, or the Add File button) repeat
+                                // the row, one under another — as the flowed table (`flow_table`) and
+                                // the other draw layouts (`Tb`, `LrTb`) already do.
+                                for instance in 0..self.instances(k, &ctx.som) {
+                                    let h = self.row_height(r, &cols, inner.w, &ctx, depth + 1);
+                                    self.draw_row(r, &cols, Rect::new(inner.x, y, inner.w, h), &ctx, depth + 1, csib + instance)?;
+                                    y += h;
+                                }
                             } else {
                                 let (w, h) = self.size_of(k, inner.w, &ctx, depth + 1);
                                 self.draw_node(k, Rect::new(inner.x, y, w, h), &ctx, depth + 1, csib)?;

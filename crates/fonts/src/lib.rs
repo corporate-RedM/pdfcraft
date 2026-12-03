@@ -145,6 +145,11 @@ pub fn wrap_with(text: &str, size: f64, width: f64, measure: impl Fn(&str, f64) 
 pub fn win_ansi_byte(c: char) -> Option<u8> {
     match c {
         '\u{20}'..='\u{7e}' | '\u{a0}'..='\u{ff}' => u8::try_from(u32::from(c)).ok(),
+        // WinAnsi has no figure dash (U+2012). Draw it as the en dash, the closest dash WinAnsi
+        // has, so a standard-font field that uses it (e.g. a LiveCycle table's numeric footer)
+        // renders a dash rather than `?`. The field keeps U+2012 in its value, so other viewers
+        // still redraw it exactly.
+        '\u{2012}' => win_ansi_byte('\u{2013}'),
         _ => {
             let high = encodings::WIN_ANSI.get(0x80..0xa0)?;
             let i = high.iter().position(|&u| u != 0 && u == u32::from(c))?;

@@ -93,6 +93,9 @@ impl PdfCraftApp {
                     // Show/Hide: a panel already showing closes.
                     self.right = (self.right != Some(panel)).then_some(panel);
                 }
+                Request::AddFileToTable { table_som, unit_code, max_single, max_total, max_count, allowed_exts } => {
+                    self.add_file_to_table(id, table_som, unit_code, max_single, max_total, max_count, allowed_exts);
+                }
                 Request::Focus(_) | Request::Beep | Request::Reset(_) => {}
             }
         }
@@ -161,6 +164,76 @@ impl PdfCraftApp {
             }
             Err(e) => self.notify_fmt("{field}: {e}", &[("field", field), ("e", &e.to_string())]),
         }
+    }
+
+    /// A LiveCycle attachment widget's "Add File" button: pick a file, enforce the form's file
+    /// type, single/total size and count limits, then embed it and list it in the form's table.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(clippy::too_many_arguments)]
+    fn add_file_to_table(
+        &mut self,
+        id: DocId,
+        table_som: String,
+        unit_code: String,
+        max_single: f64,
+        max_total: f64,
+        max_count: f64,
+        allowed_exts: Vec<String>,
+    ) {
+        let dialog = rfd::AsyncFileDialog::new().set_title(tl!("Attach a file"));
+        self.ask_one(crate::pickers::Ask::File(dialog), Some(id), move |app, path| {
+            let data = match std::fs::read(&path) {
+                Ok(d) => d,
+                Err(e) => {
+                    app.notify_fmt("Couldn't read {name}: {e}", &[("name", &path.display().to_string()), ("e", &e.to_string())]);
+                    return;
+                }
+            };
+            let filename = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let ext = filename.rsplit_once('.').map(|(_, e)| e.to_lowercase());
+            if !allowed_exts.is_empty() && !ext.as_deref().is_some_and(|e| allowed_exts.iter().any(|a| a == e)) {
+                app.notify_tr("Unable to attach. The file type is not allowed.");
+                return;
+            }
+            let size = size_in_unit(data.len(), &unit_code);
+            if max_single > 0.0 && size > max_single {
+                app.notify_fmt(
+                    "Unable to attach. The file is larger than the {m}{u} single-file limit.",
+                    &[("m", &trim_num(max_single)), ("u", &unit_code)],
+                );
+                return;
+            }
+            // The widget's limits count every document attachment.
+            let (count, total) = app.session.get(id).map_or((0usize, 0.0f64), |d| {
+                let total: f64 = d.info.attachments.iter().filter_map(|a| a.size).map(|b| size_in_unit(b, &unit_code)).sum();
+                (d.info.attachments.len(), total)
+            });
+            if max_count > 0.0 && count as f64 + 1.0 > max_count {
+                app.notify_tr("Unable to attach. The maximum number of attachments has been reached.");
+                return;
+            }
+            if max_total > 0.0 && total + size > max_total {
+                app.notify_fmt("Unable to attach. The total size would exceed the {m}{u} limit.", &[("m", &trim_num(max_total)), ("u", &unit_code)]);
+                return;
+            }
+            app.apply_edit(pdfcraft_engine::Edit::XfaImportFile { table_som, filename, bytes: data, unit_code });
+        });
+    }
+
+    /// No local file picker on the web build.
+    #[cfg(target_arch = "wasm32")]
+    #[allow(clippy::too_many_arguments)]
+    fn add_file_to_table(
+        &mut self,
+        id: DocId,
+        table_som: String,
+        unit_code: String,
+        max_single: f64,
+        max_total: f64,
+        max_count: f64,
+        allowed_exts: Vec<String>,
+    ) {
+        let _ = (id, table_som, unit_code, max_single, max_total, max_count, allowed_exts);
     }
 
     /// Prepare a form ▸ detect fields from the page's blanks, lines and boxes.
@@ -736,6 +809,22 @@ fn reading_colours_section(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens)
     });
     ui.label(egui::RichText::new(tl!("Colours are remapped while rendering; the document itself never changes.")).small().color(t.text_muted));
     ui.add_space(8.0);
+}
+
+/// A byte count in a LiveCycle attachment table's size unit ("MB" by default).
+fn size_in_unit(bytes: usize, unit_code: &str) -> f64 {
+    let b = bytes as f64;
+    match unit_code {
+        "GB" => b / 1_073_741_824.0,
+        "KB" => b / 1024.0,
+        "B" => b,
+        _ => b / 1_048_576.0,
+    }
+}
+
+/// A limit like 15 shows as "15", a fractional one to two decimals.
+fn trim_num(n: f64) -> String {
+    if n.fract().abs() < 1e-9 { format!("{}", n as i64) } else { format!("{n:.2}") }
 }
 
 #[cfg(test)]

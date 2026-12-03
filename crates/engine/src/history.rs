@@ -49,6 +49,8 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         Edit::SetInfo { .. } => Scope::Metadata,
         // The Attachments list is read from the whole document.
         Edit::AddAttachment { .. } | Edit::DeleteAttachment { .. } => Scope::Full,
+        // Embeds an attachment and relays out the form's table.
+        Edit::XfaImportFile { .. } => Scope::Full,
         // A file attachment also changes the Attachments list.
         Edit::AddAnnotation(a) if matches!(a.shape, Shape::Attachment { .. }) => Scope::Full,
         Edit::AddMeasurement(_)

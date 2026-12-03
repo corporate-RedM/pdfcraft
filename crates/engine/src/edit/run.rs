@@ -71,7 +71,12 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
                 Err(EditError::NotPermitted("comments"))
             }
         }
-        Edit::SetFieldValue { .. } | Edit::ResetForm { .. } | Edit::SetFieldImage { .. } | Edit::ApplyScriptChanges { .. } | Edit::XfaEvent { .. } => {
+        Edit::SetFieldValue { .. }
+        | Edit::ResetForm { .. }
+        | Edit::SetFieldImage { .. }
+        | Edit::ApplyScriptChanges { .. }
+        | Edit::XfaEvent { .. }
+        | Edit::XfaImportFile { .. } => {
             if p.fill_forms() {
                 Ok(())
             } else {
@@ -589,6 +594,22 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let mut run =
                 xfa::XfaRun { page_count: cx.pages, out: &mut cx.xfa_out, datasets: cx.xfa_datasets, ran_away: false, time_scale: cx.xfa_time_scale };
             let ran = xfa::on_event(doc, &tpl, som, activity, &mut run);
+            cx.xfa_datasets = run.datasets;
+            cx.xfa_ran_away |= run.ran_away;
+            ran.map_err(EditError::Invalid)?;
+        }
+        Edit::XfaImportFile { table_som, filename, bytes, unit_code } => {
+            let tpl = cx.xfa.clone().ok_or_else(|| EditError::Invalid("this is not a laid-out XFA form, or JavaScript is off".into()))?;
+            // Embed the file as a document-level attachment (keyed by its file name, de-duplicated,
+            // like Acrobat's Attach a File); the returned key is the hidden fileID the form's row and
+            // a later getDataObject use to find it.
+            let mime = pdfcraft_organize::mime_for_name(filename);
+            let key = pdfcraft_organize::add_attachment(doc, filename, bytes, None, mime, cx.date.as_deref())?;
+            // List it in the form's attachment table.
+            let size = xfa::size_in_unit(bytes.len(), unit_code);
+            let mut run =
+                xfa::XfaRun { page_count: cx.pages, out: &mut cx.xfa_out, datasets: cx.xfa_datasets, ran_away: false, time_scale: cx.xfa_time_scale };
+            let ran = xfa::add_attachment_to_table(doc, &tpl, table_som, filename, &key, size, &mut run);
             cx.xfa_datasets = run.datasets;
             cx.xfa_ran_away |= run.ran_away;
             ran.map_err(EditError::Invalid)?;

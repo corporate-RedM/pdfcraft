@@ -3,8 +3,8 @@ use super::instances::instance_manager;
 use super::model::{MAX_DEPTH, XfaDoc, XfaEffect, XfaEvent, clip, reset_names};
 use super::nodes::{node_index, node_object, noop, resolve_som, resolver, sink};
 use super::{
-    Attribute, Context, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, js_string, platform, printd, printf, printx, s, scand,
-    text,
+    Attribute, Context, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, Source, arg, js_string, platform, printd, printf, printx, s,
+    scand, text,
 };
 
 // ── xfa.host, xfa.layout, xfa.event, app, console ───────────────────────────────────────────
@@ -139,6 +139,68 @@ fn xfa_resolve(ctx: &mut Context, many: bool) -> JsResult<JsValue> {
 /// Defines the globals for one script on node `current`: `xfa` (`form`, `host`, `layout`, `event`,
 /// `resolveNode` and more), `event` as the same object as `xfa.event`, `app`, `console`, `util`,
 /// and the nodes in scope by name, with `_name` for each repeatable one's instance manager.
+// ── myUtil: the LiveCycle attachment-widget library these forms embed ───────────────────────
+
+/// A size-unit object for `myUtil.FILEUNIT`; its `.code` ("MB", "KB", …) drives the limit text.
+fn unit_obj(ctx: &mut Context, name: &str, code: &str, value: f64) -> JsValue {
+    ObjectInitializer::new(ctx)
+        .property(js_string!("value"), JsValue::from(value), Attribute::READONLY)
+        .property(js_string!("name"), s(name), Attribute::READONLY)
+        .property(js_string!("code"), s(code), Attribute::READONLY)
+        .build()
+        .into()
+}
+
+/// Read a numeric limit argument. The form passes `""` for "no limit", which becomes `0` here and
+/// the host treats as unlimited.
+fn limit(args: &[JsValue], i: usize, ctx: &mut Context) -> f64 {
+    let v = arg(args, i);
+    if v.is_undefined() || v.is_null() {
+        return 0.0;
+    }
+    if let Ok(t) = text(&v, ctx)
+        && t.trim().is_empty()
+    {
+        return 0.0;
+    }
+    v.to_number(ctx).unwrap_or(0.0)
+}
+
+/// `myUtil.addFile(prefix, tableSom, instMgr, unit, maxSingle, maxTotal, maxNo, allowedExts)`:
+/// capture the form's configured limits and ask the host to pick, embed and list a file. The
+/// prefix (arg 0) and instance manager (arg 2) are not needed: the host keys the attachment by its
+/// file name and reuses or adds a table row itself.
+fn my_util_add_file(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let table_som = text(&arg(args, 1), ctx)?;
+    let unit_code = match arg(args, 3).as_object() {
+        Some(o) => text(&o.get(js_string!("code"), ctx)?, ctx).unwrap_or_else(|_| "MB".into()),
+        None => "MB".into(),
+    };
+    let max_single = limit(args, 4, ctx);
+    let max_total = limit(args, 5, ctx);
+    let max_count = limit(args, 6, ctx);
+    let allowed_exts: Vec<String> =
+        crate::host::strings(&arg(args, 7), ctx)?.into_iter().map(|e| e.trim().to_lowercase()).filter(|e| !e.is_empty()).collect();
+    effect(ctx, XfaEffect::AddFileToTable { table_som, unit_code, max_single, max_total, max_count, allowed_exts })?;
+    Ok(JsValue::from(true))
+}
+
+/// `myUtil.addZero(i)`: pad a single digit with a leading zero.
+fn add_zero(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let n = arg(args, 0).to_number(ctx).unwrap_or(0.0) as i64;
+    Ok(s(&if (0..10).contains(&n) { format!("0{n}") } else { n.to_string() }))
+}
+
+/// `myUtil.charRemaining(max, event)`: characters left in a length-limited field.
+fn char_remaining(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let max = arg(args, 0).to_number(ctx).unwrap_or(0.0);
+    let used = match arg(args, 1).as_object() {
+        Some(o) => o.get(js_string!("newText"), ctx).ok().and_then(|v| text(&v, ctx).ok()).map(|t| t.chars().count()).unwrap_or(0),
+        None => 0,
+    };
+    Ok(JsValue::from((max - used as f64).max(0.0)))
+}
+
 pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current: usize) -> JsResult<()> {
     let rw = Attribute::CONFIGURABLE;
     let form = node_object(ctx, 0)?;
@@ -252,6 +314,51 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(scand), js_string!("scand"), 2)
         .build();
     ctx.register_global_property(js_string!("util"), util, rw)?;
+    // myUtil: the LiveCycle attachment-widget library these government forms embed. `addFile`
+    // captures the form's configured limits and the host does the pick/embed/list. The size and
+    // count helpers (`getTotalSize`/`getNumberAttachments`) feed the table's own "Total Size",
+    // "Total space left over" and "Number of attachments" calculate scripts, so they must read the
+    // rows the host filled, not return 0 (see the JS definitions after the object is registered).
+    let gb = unit_obj(ctx, "Gigabyte", "GB", 0.0);
+    let mb = unit_obj(ctx, "Megabyte", "MB", 1.0);
+    let kb = unit_obj(ctx, "Kilobyte", "KB", 2.0);
+    let byte = unit_obj(ctx, "Byte", "B", 3.0);
+    let fileunit = ObjectInitializer::new(ctx)
+        .property(js_string!("GIGABYTE"), gb, Attribute::READONLY)
+        .property(js_string!("MEGABYTE"), mb, Attribute::READONLY)
+        .property(js_string!("KILOBYTE"), kb, Attribute::READONLY)
+        .property(js_string!("BYTE"), byte, Attribute::READONLY)
+        .build();
+    let my_util = ObjectInitializer::new(ctx)
+        .property(js_string!("FILEUNIT"), fileunit, Attribute::READONLY)
+        .function(NativeFunction::from_fn_ptr(my_util_add_file), js_string!("addFile"), 8)
+        .function(NativeFunction::from_fn_ptr(add_zero), js_string!("addZero"), 1)
+        .function(NativeFunction::from_fn_ptr(char_remaining), js_string!("charRemaining"), 2)
+        .function(NativeFunction::from_fn_ptr(noop), js_string!("openFile"), 2)
+        .function(NativeFunction::from_fn_ptr(noop), js_string!("removeFile"), 2)
+        .function(NativeFunction::from_fn_ptr(noop), js_string!("removeAllAttachments"), 2)
+        .build();
+    ctx.register_global_property(js_string!("myUtil"), my_util, rw)?;
+    // `getTotalSize`/`getNumberAttachments(tableSom, instMgr)`: the attachment widget's summary
+    // helpers, defined over the table's own rows so they work for any XFA attachment table, not a
+    // particular form. A row counts as a real attachment once the host has filled its hidden
+    // `ctrl.fileID`; its size lives in `fileSize` (already in the table's unit). These feed the
+    // table footer's calculate scripts, which is how the count, total size and remaining space show.
+    ctx.eval(Source::from_bytes(
+        "myUtil.getTotalSize = function (t, m) {\
+           var rows = xfa.resolveNodes(String(t) + '[*]'); var total = 0;\
+           for (var i = 0; i < rows.length; i++) { var r = rows.item(i); if (r == null) continue;\
+             var fid = r.ctrl.fileID.rawValue;\
+             if (fid != null && String(fid) != '') { var sz = r.fileSize.rawValue;\
+               if (sz != null && String(sz) != '') { var n = Number(sz); if (n == n) total += n; } } }\
+           return total; };\
+         myUtil.getNumberAttachments = function (t, m) {\
+           var rows = xfa.resolveNodes(String(t) + '[*]'); var c = 0;\
+           for (var i = 0; i < rows.length; i++) { var r = rows.item(i); if (r == null) continue;\
+             var fid = r.ctrl.fileID.rawValue;\
+             if (fid != null && String(fid) != '') c++; }\
+           return c; };",
+    ))?;
     // Unqualified names: the current node's children, its siblings, then each ancestor's
     // children, the nearest first. Instance managers as `_name`.
     let scopes: Vec<usize> = {
